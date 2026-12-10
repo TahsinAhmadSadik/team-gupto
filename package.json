@@ -1,0 +1,12 @@
+{
+  "name": "night-watch-engine",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node index.js",
+    "test": "node test_night0.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
