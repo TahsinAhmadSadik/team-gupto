@@ -9,20 +9,33 @@ Night Watch is a deterministic, zero-external-latency real-time fraud detection 
 
 ## Table of Contents
 
-1. [Architectural Highlights](#1-architectural-highlights)
-2. [System Architecture & Data Flow](#2-system-architecture--data-flow)
-3. [Project Structure](#3-project-structure)
-4. [Deterministic Natural-Language Rule Compiler (`ruleCompiler.js`)](#4-deterministic-natural-language-rule-compiler-rulecompilerjs)
-5. [Out-of-Order Reorder Buffer & Idempotency (`sessionStore.js`)](#5-out-of-order-reorder-buffer--idempotency-sessionstorejs)
-6. [Feature & Fact Engine (`features.js`)](#6-feature--fact-engine-featuresjs)
-7. [7-Step Decision Pipeline & Bank Mechanics (`pipeline.js`)](#7-7-step-decision-pipeline--bank-mechanics-pipelinejs)
-8. [Strict Input Validation (`validator.js`)](#8-strict-input-validation-validatorjs)
-9. [API Contract](#9-api-contract)
-10. [Local Setup & Verification Suites](#10-local-setup--verification-suites)
+1. [Tech Stack & AI Tools Disclosure](#1-tech-stack--ai-tools-disclosure)
+2. [Architectural Highlights](#2-architectural-highlights)
+3. [System Architecture & Data Flow](#3-system-architecture--data-flow)
+4. [Project Structure](#4-project-structure)
+5. [Deterministic Natural-Language Rule Compiler (`ruleCompiler.js`)](#5-deterministic-natural-language-rule-compiler-rulecompilerjs)
+6. [Out-of-Order Reorder Buffer & Idempotency (`sessionStore.js`)](#6-out-of-order-reorder-buffer--idempotency-sessionstorejs)
+7. [Feature & Fact Engine (`features.js`)](#7-feature--fact-engine-featuresjs)
+8. [7-Step Decision Pipeline & Bank Mechanics (`pipeline.js`)](#8-7-step-decision-pipeline--bank-mechanics-pipelinejs)
+9. [Strict Input Validation (`validator.js`)](#9-strict-input-validation-validatorjs)
+10. [API Contract](#10-api-contract)
+11. [Local Setup & Verification Suites](#11-local-setup--verification-suites)
 
 ---
 
-## 1. Architectural Highlights
+## 1. Tech Stack & AI Tools Disclosure
+
+* **Runtime & Framework:** Node.js (`v18+`) with Express (`^4.21.2`) and native Node standard library modules (`crypto`, `assert`, `http`).
+* **Hosting:** Render Web Service (single persistent container instance, Singapore region).
+* **Rule Engine Approach:** Hand-written deterministic lexical & recursive-descent rule compiler (`Rule Language §1.7` & `§2`), permitted under *Problem Statement §02* for deterministic, sub-millisecond evaluation without external runtime API latency.
+* **AI Coding Assistants Used (per Rulebook §3.1 & §4.1):**
+  * **Claude (Anthropic):** Used during development for initial module scaffolding, deterministic parser structure, and validation logic.
+  * **Gemini / Google AI Studio (Google):** Used during development for specification cross-checking, edge-case auditing, and adversarial test generation.
+  * **Runtime AI Calls:** None (`0` external API dependencies at runtime).
+
+---
+
+## 2. Architectural Highlights
 
 * **Zero Runtime LLM Latency (`< 1 ms` Compilation):** Instead of relying on external LLM APIs that risk `429` rate limits or `8 s` HTTP timeouts during the 48-hour evaluation window, Night Watch compiles spoken English rules directly into deterministic ASTs using a multi-stage lexical and recursive-descent parser mapped to the official Keyword Table (`Rule Language §1.7` & `§2`), memoized globally via SHA-256 hashes of `rule.text`.
 * **Race-Condition-Free Concurrency:** By leveraging Node.js's single-threaded event loop with synchronous in-memory state transitions between async I/O boundaries, 30-request rush-hour bursts targeting the same account execute sequentially without race conditions, double-spends, or lock contention.
@@ -31,7 +44,7 @@ Night Watch is a deterministic, zero-external-latency real-time fraud detection 
 
 ---
 
-## 2. System Architecture & Data Flow
+## 3. System Architecture & Data Flow
 
 ```text
 POST /decide
@@ -72,7 +85,7 @@ POST /decide
 
 ---
 
-## 3. Project Structure
+## 4. Project Structure
 
 | File | Responsibility |
 | :--- | :--- |
@@ -88,7 +101,7 @@ POST /decide
 
 ---
 
-## 4. Deterministic Natural-Language Rule Compiler (`ruleCompiler.js`)
+## 5. Deterministic Natural-Language Rule Compiler (`ruleCompiler.js`)
 
 Rules arrive inside `SESSION_START` and `RULES_UPDATE` events as spoken English strings following `Rule Language §1.7`. `ruleCompiler.js` compiles each enabled rule through a 5-stage pipeline:
 
@@ -103,7 +116,7 @@ Rules arrive inside `SESSION_START` and `RULES_UPDATE` events as spoken English 
 
 ---
 
-## 5. Out-of-Order Reorder Buffer & Idempotency (`sessionStore.js`)
+## 6. Out-of-Order Reorder Buffer & Idempotency (`sessionStore.js`)
 
 Because mobile network congestion delivers events out of order, twice, or drops them entirely:
 
@@ -118,11 +131,11 @@ Because mobile network congestion delivers events out of order, twice, or drops 
 
 ---
 
-## 6. Feature & Fact Engine (`features.js`)
+## 7. Feature & Fact Engine (`features.js`)
 
 For every event that reaches Step 4 of the decision pipeline, `features.js` computes only the built-in facts and `f.*` features referenced by **enabled** rules in the active ruleset (`null` when missing; `event.*` fields and disabled-rule facts are excluded from the response `facts` object):
 
-* **8 Built-in Facts:** `account.balance`, `txn.hour` (Dhaka `UTC+06:00`), `txn.geo_is_home`, `txn.amount_pct_of_monthly_avg` ($\lfloor \text{amount} \times 100 / \max(1, \text{avg\_monthly\_out}) \rfloor$ using `BigInt` precision), `counterparty.is_new`, `counterparty.first_seen_days` (Dhaka calendar day difference), `counterparty.confirmed_fraud`, and `counterparty.mins_since_beneficiary_add`.
+* **8 Built-in Facts:** `account.balance`, `txn.hour` (Dhaka `UTC+06:00`), `txn.geo_is_home`, `txn.amount_pct_of_monthly_avg` (`floor(amount * 100 / max(1, avg_monthly_out))` using `BigInt` precision), `counterparty.is_new`, `counterparty.first_seen_days` (Dhaka calendar day difference), `counterparty.confirmed_fraud`, and `counterparty.mins_since_beneficiary_add`.
 * **39 Sliding-Window Features (`f.*`):**
   * **Counts & Sums:** `f.bills_20m`, `f.card_30m`, `f.card_cnt_5m`, `f.card_count_10m`, `f.card_txn_15m`, `f.small_card_10m`, `f.cash_count_60m`, `f.cashouts_10m`, `f.cust_amt_60m`, `f.dev_big_60m`, `f.dev_fail_30m`, `f.failed_25m`, `f.failed_logins_{20,30,45,60}m`, `f.out_cnt_60m`, `f.out_count_{10,15,20,25,30}m`, `f.out_new_sum_90m`, `f.out_sum_30m_inc`, and `f.out_sum_{15,30,60,90}m`.
   * **Maximums:** `f.card_max_120m` (inclusive), `f.card_max_30m`, `f.cash_max_45m`, and `f.tr_max_60m`.
@@ -132,7 +145,7 @@ For every event that reaches Step 4 of the decision pipeline, `features.js` comp
 
 ---
 
-## 7. 7-Step Decision Pipeline & Bank Mechanics (`pipeline.js`)
+## 8. 7-Step Decision Pipeline & Bank Mechanics (`pipeline.js`)
 
 * **Non-Money Events:** Return `{"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}`.
   * `ANALYST_VERDICT` resolves open holds (`FRAUD` refunds reserved funds to the sender; `LEGIT` captures the hold and credits the recipient on `INTERNAL` transfers) and permanently flags `counterparty.confirmed_fraud = true` whenever `verdict === "FRAUD"` references a `TRANSFER`.
@@ -147,7 +160,7 @@ For every event that reaches Step 4 of the decision pipeline, `features.js` comp
 
 ---
 
-## 8. Strict Input Validation (`validator.js`)
+## 9. Strict Input Validation (`validator.js`)
 
 All invalid requests fail fast with HTTP `400` **without mutating session state or consuming a `seq` turn**:
 
@@ -165,7 +178,7 @@ All invalid requests fail fast with HTTP `400` **without mutating session state 
 
 ---
 
-## 9. API Contract
+## 10. API Contract
 
 ### `GET /health`
 Returns HTTP `200` once the server is ready to accept simulated nights:
@@ -196,7 +209,7 @@ Accepts a single JSON event envelope (`session_id`, `seq`, `type`, `ts`, `receiv
 
 ---
 
-## 10. Local Setup & Verification Suites
+## 11. Local Setup & Verification Suites
 
 ### Prerequisites
 * **Node.js** `v18+` (tested on Node `v24` / `v25`)
