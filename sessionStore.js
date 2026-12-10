@@ -7,8 +7,8 @@ const sessions = new Map();
 
 function canonicalize(val) {
   if (val === null || typeof val !== 'object') return JSON.stringify(val);
-  if (Array.isArray(val)) return '[' + val.map(canonicalize).join(',') + ']';
-  const keys = Object.keys(val).sort();
+  if (Array.isArray(val)) return '[' + val.map((x) => (x === undefined ? 'null' : canonicalize(x))).join(',') + ']';
+  const keys = Object.keys(val).filter((k) => val[k] !== undefined).sort();
   return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalize(val[k])).join(',') + '}';
 }
 
@@ -36,7 +36,7 @@ function createSession(startEvent) {
     holdsByHour: new Map(),
     nextSeq: 1,
     responses: new Map(), // seq -> { canonical, result: { status, body } }
-    buffer: new Map(),    // seq -> { event, canonical, resolvers: Array<fn> }
+    buffer: new Map(),    // seq -> { event, canonical, arrivedAt, resolvers: Array<fn> }
     gapTimer: null,
     cleanupTimer: null,
   };
@@ -64,6 +64,11 @@ function clearGapTimer(session) {
 function scheduleGapTimer(session) {
   clearGapTimer(session);
   if (session.buffer.size === 0) return;
+  let minArrivedAt = Infinity;
+  for (const entry of session.buffer.values()) {
+    if (entry.arrivedAt < minArrivedAt) minArrivedAt = entry.arrivedAt;
+  }
+  const delayMs = Math.max(0, session.gapTimeoutMs - (Date.now() - minArrivedAt));
   session.gapTimer = setTimeout(() => {
     session.gapTimer = null;
     if (session.buffer.size === 0) return;
@@ -72,7 +77,7 @@ function scheduleGapTimer(session) {
       session.nextSeq = minBufferedSeq;
     }
     drainBuffer(session);
-  }, session.gapTimeoutMs);
+  }, delayMs);
 }
 
 function processNow(session, event, canonical) {
@@ -151,7 +156,7 @@ function handleEvent(event) {
 
   // 5. Future seq -> buffer and wait up to gap_timeout_ms
   return new Promise((resolve) => {
-    session.buffer.set(seq, { event, canonical, resolvers: [resolve] });
+    session.buffer.set(seq, { event, canonical, arrivedAt: Date.now(), resolvers: [resolve] });
     if (!session.gapTimer) {
       scheduleGapTimer(session);
     }

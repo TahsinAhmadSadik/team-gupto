@@ -17,9 +17,9 @@ const DECISIONS = new Set(['APPROVE', 'HOLD', 'DECLINE']);
 
 const REASON_PATTERNS = [
   [/\bas(?:\s+an?)?\s+account takeover\b/i, 'ACCOUNT_TAKEOVER'],
-  [/\bas\s+mule activity\b/i, 'MULE_ACTIVITY'],
+  [/\bas(?:\s+an?)?\s+mule activity\b/i, 'MULE_ACTIVITY'],
   [/\bas(?:\s+an?)?\s+social engineering scam\b/i, 'SOCIAL_ENGINEERING_SCAM'],
-  [/\bas\s+card testing\b/i, 'CARD_TESTING'],
+  [/\bas(?:\s+an?)?\s+card testing\b/i, 'CARD_TESTING'],
   [/\bas(?:\s+an?)?\s+dormant reactivation\b/i, 'DORMANT_REACTIVATION'],
   [/\bwith\s+no\s+fraud\s+reason\b/i, 'NONE'],
 ];
@@ -55,7 +55,7 @@ function stripGlue(x) {
 
 function isGlueSentence(p) {
   if (/\d|⟦/.test(p)) return false;
-  if (/\b(?:that|it|this|the rule|all of that)\s+(?:matches|applies|happens|fires|triggers|is true|is met|holds)\b/i.test(p)) return true;
+  if (/\b(?:that|it|this|this condition|these conditions|the rule|all of that|all of these|all of those|both of these|both of those|the above)\s+(?:matches|applies|happens|fires|triggers|is true|are true|is met|are met|holds|hold)\b/i.test(p)) return true;
   return p.split(/\s+/).length <= 1;
 }
 
@@ -70,8 +70,8 @@ function extractOutcome(input) {
     return m;
   };
   let stop = null;
-  if (rm(/(?:,\s*)?(?:\band\s+)?(?:don't|do not|dont)\s+check\s+any\s+further\s+rules/i)) stop = true;
-  else if (rm(/(?:,\s*)?(?:\band\s+)?keep\s+checking\s+the\s+rest/i)) stop = false;
+  if (rm(/(?:,\s*)?(?:\band\s+)?(?:don't|do not|dont)\s+check\s+(?:any\s+)?further\s+rules/i)) stop = true;
+  else if (rm(/(?:,\s*)?(?:\band\s+)?keep\s+checking\s+the\s+rest(?:\s+of\s+the\s+rules)?/i)) stop = false;
   const freezeSaid = !!rm(/(?:,\s*)?(?:\band\s+)?freeze\s+the\s+account/i);
   let reason = null;
   for (const [re, code] of REASON_PATTERNS) {
@@ -80,8 +80,18 @@ function extractOutcome(input) {
       break;
     }
   }
-  let dm = rm(/\b(approve|hold|decline)\s+it\b(?:\s+for\s+the\s+analysts)?/i);
-  if (!dm) dm = rm(/\b(approve|hold|decline)\b(?:\s+for\s+the\s+analysts)?/i);
+  let dm = rm(/\b(approve|hold|decline)\s+(?:it|this(?:\s+(?:event|transaction|payment|transfer))?|the\s+(?:event|transaction|payment|transfer))\b(?:\s+for\s+the\s+analysts)?/i);
+  if (!dm) {
+    const re = /\b(approve|hold|decline)\b(?:\s+for\s+the\s+analysts)?/gi;
+    let m;
+    while ((m = re.exec(s))) {
+      const before = s.slice(Math.max(0, m.index - 20), m.index);
+      const after = s.slice(m.index + m[0].length);
+      if (/\bthings\s+$/i.test(before) || /^\s*:/.test(after)) continue;
+      dm = m;
+    }
+    if (dm) s = s.slice(0, dm.index) + ' ' + s.slice(dm.index + dm[0].length);
+  }
   if (!dm) throw new CompileError('no decision found');
   const decision = dm[1].toUpperCase();
   return {
@@ -95,12 +105,14 @@ function extractOutcome(input) {
 
 // ---------------------------------------------------------------- lists
 
-const ELEM_RE = /^\s*(⟦s\d+⟧|the number\s+-?\d+|the string\s*⟦s\d+⟧|-?\d+\b|true\b|false\b|null\b|[A-Z][A-Z0-9_+-]*\b)/;
+const ELEM_RE = /^\s*(⟦s\d+⟧|the number\s+-?\d+|the string\s*⟦s\d+⟧|the boolean\s+(?:true|false)|(?:18-25|26-35|36-45|46-59|60\+)(?=\s|$|[,;.!?])|-?\d+\b|true\b|false\b|null\b|[A-Z][A-Z0-9_+-]*\b)/;
 
 function elemValue(tok, ctx) {
   let m;
   if ((m = /^the number\s+(-?\d+)$/.exec(tok))) return Number(m[1]);
   if ((m = /⟦s(\d+)⟧/.exec(tok))) return ctx.strings[+m[1]];
+  if ((m = /^the boolean\s+(true|false)$/.exec(tok))) return m[1] === 'true';
+  if (/^(?:18-25|26-35|36-45|46-59|60\+)$/.test(tok)) return tok;
   if (/^-?\d+$/.test(tok)) return Number(tok);
   if (tok === 'true') return true;
   if (tok === 'false') return false;
@@ -109,13 +121,13 @@ function elemValue(tok, ctx) {
 }
 
 function protectLists(str, ctx) {
-  const PH = /\b(is one of|is none of|contains any of these,? ignoring case|contains any of these|contains any of|is any of)\b\s*(?:these\b)?\s*[:,]?\s*/gi;
+  const PH = /\b(is not one of|is one of|are one of|was one of|is none of|are none of|contains any of these(?:\s+\w+)?,?\s*ignoring case|contains any of the following,?\s*ignoring case|contains any,?\s*ignoring case|contains any of these|contains any of the following|contains any of|is any of)\b\s*(?:(?:these|the following)\b)?\s*[:,]?\s*/gi;
   let out = '';
   let pos = 0;
   let m;
   while ((m = PH.exec(str))) {
     const phrase = m[1].toLowerCase();
-    const op = phrase.startsWith('contains') ? 'contains_any' : phrase === 'is none of' ? 'not_in' : 'in';
+    const op = phrase.startsWith('contains') ? 'contains_any' : (phrase.includes('none') || phrase.includes('not one')) ? 'not_in' : 'in';
     let i = m.index + m[0].length;
     const values = [];
     const em = /^an empty list(?: of values)?(?:,? which is (?:never|always) true)?/i.exec(str.slice(i));
@@ -132,6 +144,12 @@ function protectLists(str, ctx) {
         }
         const el = ELEM_RE.exec(str.slice(j));
         if (!el) break;
+        if (!first && /\b(?:and|or)\b/i.test(str.slice(i, j)) && (/^-?\d+$/.test(el[1]) || /^[A-Z][A-Z0-9_+-]*$/.test(el[1]))) {
+          const afterEl = str.slice(j + el[0].length);
+          if (/^\s+(?:or\s+(?:more|less)|minutes?\b|taka\b)/i.test(afterEl) || !/^\s*(?:$|[,;.!?]|(?:and|or|then|if|when|once)\b)/i.test(afterEl)) {
+            break;
+          }
+        }
         values.push(elemValue(el[1], ctx));
         i = j + el[0].length;
         first = false;
@@ -150,6 +168,7 @@ function protectLists(str, ctx) {
 
 const NO_SEP_NEXT = new Set([
   'more', 'less', 'mfs', 'card', 'bill', 'cash-out', 'cash-outs', 'login', 'logins', 'transfer', 'transfers', 'payment', 'payments',
+  'null', 'missing', 'older', 'above', 'over', 'greater', 'fewer', 'higher', 'lower', 'below',
 ]);
 
 function analyze(str) {
@@ -189,7 +208,10 @@ function analyze(str) {
       while (stack.length && stack[stack.length - 1].used) stack.pop();
       if (!stack.length && !listMode) cuts.push({ cutStart: t.end - 1, cutEnd: t.end, role: 'comma' });
     }
-    if (/:$/.test(t.raw) && !stack.length) listMode = true;
+    if (/:$/.test(t.raw)) {
+      while (stack.length && stack[stack.length - 1].used) stack.pop();
+      if (!stack.length) listMode = true;
+    }
   }
   return cuts.sort((a, b) => a.cutStart - b.cutStart);
 }
@@ -219,21 +241,21 @@ function splitFrame(str, sep) {
 }
 
 const ALL_LIST_RE =
-  /^(?:(?:all|every one|each) of (?:these|the following|them)|both of these|(?:two|three|four|five|six|seven|eight|nine|ten|\d+) (?:of these )?things?(?: (?:come together|are true|all hold|hold|together|are all true|all come together))?)\s*:?\s*(.*)$/i;
-const ANY_LIST_RE = /^(?:any one|any|at least one|one) of (?:these|the following|them)\s*:?\s*(.*)$/i;
+  /^(?:(?:all|every one|each|both) of (?:these|the following|them)(?:\s+(?:conditions|things|items))?|(?:two|three|four|five|six|seven|eight|nine|ten|\d+) (?:of these )?things?(?: (?:come together|are true|all hold|hold|together|are all true|all come together|(?:are\s+)?met|must hold))?)\s*:?\s*(.*)$/i;
+const ANY_LIST_RE = /^(?:any one|any|at least one|one) of (?:these|the following|them)(?:\s+(?:conditions|things|items))?\s*:?\s*(.*)$/i;
 
 function parseCondition(str, ctx) {
   str = stripGlue(cleanCond(str));
   if (!str) return { all: [] };
   let m;
   if (/^all of an empty list of conditions\b/i.test(str)) return { all: [] };
-  if (/^(?:any(?: one)?|at least one) of an empty list of conditions\b/i.test(str)) return { any: [] };
+  if (/^(?:any(?: one)?|at least one|one) of an empty list of conditions\b/i.test(str)) return { any: [] };
 
   const clauses = splitTop(str);
   if (clauses.length > 1) return { all: clauses.map((c) => parseCondition(c, ctx)) };
   const one = clauses[0] || str;
 
-  if ((m = /^it is not the case that\s+(.+)$/i.exec(one))) return { not: parseCondition(m[1], ctx) };
+  if ((m = /^it is not the case that:?\s+(.+)$/i.exec(one))) return { not: parseCondition(m[1], ctx) };
   if ((m = ANY_LIST_RE.exec(one))) return { any: splitItems(m[1]).map((c) => parseCondition(c, ctx)) };
   if ((m = ALL_LIST_RE.exec(one))) return { all: splitItems(m[1]).map((c) => parseCondition(c, ctx)) };
   if ((m = /^both\s+(?!of\b)(.+)$/i.exec(one))) {
@@ -255,7 +277,7 @@ const SMALL_QUAL =
 const BIG_QUAL =
   /(?:(?:of|worth|for|with an amount of|whose amount is|each of|amount of)\s+)?(?:at least\s+10000\b(?:\s+taka)?|10000\b(?:\s+taka)?\s+or\s+more)/;
 
-function detectFact(s, W, inc, hasStr, smallQual) {
+function detectFact(s, W, inc, hasStr, hasListStr, smallQual, bigQual) {
   const T = (re) => re.test(s);
   const pick = (...c) => c.find((n) => features.isListedFact(n)) || c[0];
   const Wn = W == null ? 'x' : W;
@@ -266,15 +288,15 @@ function detectFact(s, W, inc, hasStr, smallQual) {
   const bill = T(/\bbills?\b/);
   const transfer = T(/\btransfers?\b/);
   const outgoing = T(/\boutgoing\b/);
-  const total = T(/\b(?:total|sum|combined|cumulative|altogether)\b/);
+  const total = T(/\b(?:sum|combined|cumulative|altogether)\b/) || (T(/\btotal\b/) && !T(/\btotal\s+(?:number|count)\b/));
   const largest = T(/\b(?:largest|biggest|highest|maximum|max)\b/);
   const mins = T(/\bminutes?\b|\bago\b|\bsince\b/);
 
-  if (transfer && total && T(/\bnever paid\b|\bnot paid\b|\bfirst time\b|\bnew payees?\b/)) return pick(`f.out_new_sum_${Wn}m`);
+  if (transfer && total && T(/\bnever paid\b|\bnot paid\b|\bfirst time\b|\bnew payees?\b|\bfirst[_ ]seen\b/)) return pick(`f.out_new_sum_${Wn}m`);
 
   // profile
   if (!outgoing && !T(/\bpayee\b/) && T(/\baccount\b.*\b(?:old|age|opened|open)\b|\baccount age\b|\bage of the account\b/)) return 'event.customer.account_age_days';
-  if (T(/\blast active\b|\binactive\b|\bwas active\b|\bactive\b.*\bdays?\b/)) return 'event.customer.last_active_days';
+  if (T(/\blast active\b|\blast activity\b|\binactive\b|\bwas active\b|\bactive\b.*\bdays?\b/)) return 'event.customer.last_active_days';
   if (T(/\bpercent(?:age)?\b|%/)) return 'txn.amount_pct_of_monthly_avg';
   if (T(/\baverage monthly\b|\bmonthly average\b|\bmonthly outgoing\b|\bavg\b/)) return 'event.customer.avg_monthly_out';
   if (T(/\bbalance\b|\bstill spend\b|\bcould spend\b|\bcan spend\b/)) return 'account.balance';
@@ -289,17 +311,23 @@ function detectFact(s, W, inc, hasStr, smallQual) {
   }
   if (T(/\bconfirmed\b|\bfraudster\b/)) return 'counterparty.confirmed_fraud';
   if (T(/\bdays?\b/) && T(/\bpayee\b|\bcounterparty\b|\bfirst paid\b|\bfirst seen\b/)) return 'counterparty.first_seen_days';
+  if (T(/\bdate\b/) && T(/\bpayee\b|\bcounterparty\b/) && T(/\bfirst paid\b|\bfirst seen\b/)) return 'event.counterparty.first_seen';
   if (T(/\bnever paid\b|\bnot paid\b|\bhas not paid\b|\bhaven't paid\b|\bhasn't paid\b|\bfirst time\b|\bnew payee\b|\bpayee is new\b|\bis new\b|\bpaid before\b|\bbeen paid\b|\bnew counterparty\b/)) return 'counterparty.is_new';
-  if (T(/\bhome\b|\busual (?:city|district|place|location|geo)\b/)) return hasStr ? 'event.customer.home_geo' : 'txn.geo_is_home';
+  if (T(/\bhome\b|\busual (?:city|district|place|location|geo)\b/)) return (hasStr || hasListStr) ? 'event.customer.home_geo' : 'txn.geo_is_home';
 
   // features
   if (login && transfer && total) return pick(`f.cust_amt_${Wn}m`);
-  if (T(/\bsim\b/)) return 'f.mins_since_sim_swap';
+  if (T(/\bsim\b/)) return W != null ? 'unknown.fact' : 'f.mins_since_sim_swap';
   if (T(/\bdevice\b/) && T(/\b(?:chang|switch|replac|moved)/)) {
-    if (hasStr && T(/\bnew device\b/) && !mins) return 'f.new_device';
+    if (W != null) return 'unknown.fact';
+    if (T(/\bnew device\b/) && !mins) return 'f.new_device';
     return 'f.mins_since_device_change';
   }
-  if (T(/\bpassword\b|\breset\b/)) return T(/\bmethod\b/) || hasStr ? 'f.last_reset_method' : 'f.mins_since_reset';
+  if (T(/\bpassword\b|\breset\b/)) {
+    if (W != null) return 'unknown.fact';
+    if (T(/\bmethod\b/) || ((hasStr || hasListStr) && !mins)) return 'f.last_reset_method';
+    return 'f.mins_since_reset';
+  }
   if (T(/\bmemo\b/) && T(/\b(?:latest|last|previous|most recent|earlier|prior)\b/)) return cashout ? 'f.last_out_memo' : 'f.last_memo';
   if (T(/\bdevice\b/) && T(/\b(?:different|distinct)\b/) && T(/\b(?:customers?|people|persons?|users?|owners)\b/)) return pick(`f.dev_people_${Wn}m`);
   if (login && T(/\b(?:different|distinct)\b/) && T(/\bdevices?\b/)) return pick(`f.devices_${Wn}m`);
@@ -310,9 +338,10 @@ function detectFact(s, W, inc, hasStr, smallQual) {
       return pick(`f.failed_logins_${Wn}m`, `f.failed_${Wn}m`);
     }
     if (W == null && mins) return 'f.mins_since_login';
+    if (W != null) return 'unknown.fact';
   }
-  if (T(/\bdevice\b/) && (transfer || cashout) && W != null) return pick(`f.dev_big_${Wn}m`);
-  if (T(/\b(?:payee|recipient|beneficiary|counterparty) accounts?\b|\bsame (?:payee|recipient|beneficiary|counterparty)\b/) && T(/\b(?:different|distinct)\b/)) {
+  if (T(/\bdevice\b/) && (transfer || cashout) && W != null) return bigQual ? pick(`f.dev_big_${Wn}m`) : 'unknown.fact';
+  if (T(/\b(?:payee|recipient|beneficiary|counterparty)(?:\s+accounts?)?\b/) && T(/\b(?:different|distinct)\b/) && T(/\b(?:senders?|payers?|accounts?)\b/)) {
     if (W === 15) return 'f.senders_15m';
     if (W === 30) return 'f.cp_senders_30m';
     if (W === 60) return inc ? 'f.senders_to_cp_60m' : 'f.payers_60m';
@@ -321,20 +350,26 @@ function detectFact(s, W, inc, hasStr, smallQual) {
   if (cashout && !outgoing) {
     if (T(/\bagents?\b/)) return pick(`f.agents_${Wn}m`);
     if (largest) return pick(`f.cash_max_${Wn}m`);
+    if (total) return 'unknown.fact';
     return pick(`f.cashouts_${Wn}m`, `f.cash_count_${Wn}m`);
   }
   if (card && (W != null || largest)) {
     if (largest) return pick(`f.card_max_${Wn}m`);
+    if (total) return 'unknown.fact';
     if (smallQual) return pick(`f.small_card_${Wn}m`);
     return pick(`f.card_cnt_${Wn}m`, `f.card_count_${Wn}m`, `f.card_txn_${Wn}m`, `f.card_${Wn}m`);
   }
-  if (bill && W != null) return pick(`f.bills_${Wn}m`);
+  if (bill && W != null) {
+    if (total || largest) return 'unknown.fact';
+    return pick(`f.bills_${Wn}m`);
+  }
   if (outgoing) {
     if (total) return inc && W === 30 ? 'f.out_sum_30m_inc' : pick(`f.out_sum_${Wn}m`);
     if (W == null && mins) return 'f.mins_since_out';
     return pick(`f.out_count_${Wn}m`, `f.out_cnt_${Wn}m`);
   }
   if (transfer && largest) return pick(`f.tr_max_${Wn}m`);
+  if (W != null) return 'unknown.fact';
 
   // event fields
   const E = [
@@ -351,12 +386,15 @@ function detectFact(s, W, inc, hasStr, smallQual) {
     [/\b(?:payee|counterparty|recipient)\b.*\bbank\b|\bbank\b.*\b(?:payee|counterparty|recipient)\b/, 'event.counterparty.bank'],
     [/\b(?:payee|counterparty|recipient)\b.*\bname\b|\bname\b.*\b(?:payee|counterparty|recipient)\b/, 'event.counterparty.name'],
     [/\b(?:payee|counterparty|recipient)\b.*\baccount\b|\baccount of the (?:payee|counterparty)\b/, 'event.counterparty.account_id'],
-    [/\bevent type\b|\bkind of event\b|\b(?:it(?:'s| is)|this is) an? (?:transfer|mfs cash-?out|card payment|bill payment|login|salary credit|incoming remittance)/, 'event.type'],
+    [/\bfirst[_ ]seen\b/, 'event.counterparty.first_seen'],
+    [/\bevent type\b|\bkind of event\b|\b(?:it(?:'s| is)|this is) an? (?:transfer|mfs cash-?out|card payment|bill payment|login|salary credit|incoming remittance|device change|sim swap|password reset|beneficiary add|analyst verdict)/, 'event.type'],
     [/\bcard\b/, 'event.card_id'],
+    [/\bdevice before\b|\bold device\b/, 'event.old_device_id'],
+    [/\bdevice after\b|\bnew device\b/, 'event.new_device_id'],
     [/\bdevice\b/, 'event.device_id'],
     [/\bsuccess|\bsucceeded\b/, 'event.success'],
-    [/\bcustomer (?:id|identifier)\b/, 'event.customer.id'],
-    [/\baccount (?:id|number)\b/, 'event.account_id'],
+    [/\bcustomer(?:'s)?\s+(?:id|identifier)\b/, 'event.customer.id'],
+    [/\baccount (?:id|number)\b|\bown account\b/, 'event.account_id'],
     [/\b(?:geo|city|district|place|location)\b/, 'event.geo'],
     [/\bamount\b|\btaka\b/, 'event.amount'],
   ];
@@ -368,8 +406,8 @@ const BOOL_FACTS = new Set(['counterparty.is_new', 'txn.geo_is_home', 'counterpa
 const NEQ_RE = /\b(?:is not equal to|is something other than|does not equal|is different from)\b/;
 const EQ_RE = /\b(?:is equal to|equals|is exactly|is|was|has|are|were|had)\s+(.*)$/;
 const CMP = [
-  ['gte', /(-?\d+)(?:\s+[a-z%'-]+){0,2}?\s+or more\b/],
-  ['lte', /(-?\d+)(?:\s+[a-z%'-]+){0,2}?\s+or less\b/],
+  ['gte', /(-?\d+)%?(?:\s+[a-z%'-]+){0,2}?\s+or more\b/],
+  ['lte', /(-?\d+)%?(?:\s+[a-z%'-]+){0,2}?\s+or less\b/],
   ['gte', /\bat least\s+(-?\d+)/],
   ['lte', /\b(?:no more than|at most)\s+(-?\d+)/],
   ['gt', /\b(?:more than|greater than)\s+(-?\d+)/],
@@ -409,6 +447,11 @@ function enumValue(fact, s) {
       if (/\bbill payment/.test(s)) return 'BILL_PAY';
       if (/\bsalary credit/.test(s)) return 'SALARY_CREDIT';
       if (/\bremittance/.test(s)) return 'REMITTANCE_IN';
+      if (/\bdevice change/.test(s)) return 'DEVICE_CHANGE';
+      if (/\bsim swap/.test(s)) return 'SIM_SWAP';
+      if (/\bpassword reset/.test(s)) return 'PASSWORD_RESET';
+      if (/\bbeneficiary add/.test(s)) return 'BENEFICIARY_ADD';
+      if (/\banalyst verdict/.test(s)) return 'ANALYST_VERDICT';
       if (/\blogin\b/.test(s)) return 'LOGIN';
       if (/\btransfer\b/.test(s)) return 'TRANSFER';
       return undefined;
@@ -428,6 +471,15 @@ function parseOpValue(s, fact, ctx) {
   const ev = enumValue(fact, s);
   if (ev !== undefined) return { op: NEQ_RE.test(s) ? 'neq' : 'eq', value: ev };
 
+  // numeric comparisons: earliest match wins
+  let best = null;
+  for (const [op, re] of CMP) {
+    const mm = re.exec(s);
+    if (mm && (!best || mm.index < best.index)) best = { op, index: mm.index, value: Number(mm[1]) };
+  }
+  const nm = NEQ_RE.exec(s);
+  if (best && (!nm || best.index < nm.index)) return { op: best.op, value: best.value };
+
   if (BOOL_FACTS.has(fact)) {
     let v = readLiteral(s, ctx);
     if (v === undefined) {
@@ -437,15 +489,6 @@ function parseOpValue(s, fact, ctx) {
     }
     return { op: NEQ_RE.test(s) ? 'neq' : 'eq', value: v };
   }
-
-  // numeric comparisons: earliest match wins
-  let best = null;
-  for (const [op, re] of CMP) {
-    const mm = re.exec(s);
-    if (mm && (!best || mm.index < best.index)) best = { op, index: mm.index, value: Number(mm[1]) };
-  }
-  const nm = NEQ_RE.exec(s);
-  if (best && (!nm || best.index < nm.index)) return { op: best.op, value: best.value };
 
   if (nm) {
     const v = readLiteral(s.slice(nm.index + nm[0].length), ctx);
@@ -469,9 +512,15 @@ function parseLeaf(str, ctx) {
     s = s.replace(wm[0], ' ');
   }
   s = s.replace(/\b(?:before|prior to)\s+(?:this|the current)\s+[a-z-]+/g, ' ');
-  const inc = /\b(?:including|counting|also counts?|counts? too|included|inclusive|counts? as well)\b/.test(s);
+  const sForInc = s
+    .replace(/\bboth ends(?:\s+of\s+the\s+window)?\s+(?:included|inclusive)\b/g, ' ')
+    .replace(/\b(?:the\s+)?(?:current|this)\s+(?:event|one)\s+(?:does not|doesn't|is not|isn't)\s+(?:count|included)\b/g, ' ')
+    .replace(/\b(?:not|never|without)\s+(?:counting|including)\s+(?:this|the current)\s+(?:event|one)\b/g, ' ');
+  const inc = /\b(?:including|counting|also counts?|counts? too|included|inclusive|counts? as well)\b/.test(sForInc);
+  const hasListStr = Array.from(s.matchAll(/⟦l(\d+)⟧/g)).some((lm) => ctx.lists[+lm[1]].value.some((v) => typeof v === 'string'));
   const smallQual = SMALL_QUAL.test(s) && /\bcards?\b/.test(s);
-  const fact = detectFact(s, W, inc, hasStr, smallQual);
+  const bigQual = BIG_QUAL.test(s) && /\b(?:transfers?|cash-?\s?outs?)\b/.test(s);
+  const fact = detectFact(s, W, inc, hasStr, hasListStr, smallQual, bigQual);
   if (fact === 'f.small_card_10m') s = s.replace(SMALL_QUAL, ' ');
   if (fact === 'f.dev_big_60m') s = s.replace(BIG_QUAL, ' ');
   const { op, value } = parseOpValue(s, fact, ctx);
@@ -494,12 +543,22 @@ function parseRuleText(text) {
     return ` ⟦s${ctx.strings.length - 1}⟧ `;
   });
   s = s.replace(/\(([^()]*)\)/g, (m, inner) =>
-    /\b(?:count|counting|includ)/i.test(inner) && !/transfer|cash-?out|card pay|bill pay/i.test(inner) ? ' ' + inner.replace(/[,;]/g, ' ') + ' ' : ' '
+    /\b(?:count|counting|includ)/i.test(inner) && !/transfer|cash-?out|card pay|bill pay|both ends|\b(?:not|doesn't|does not|excluding)\b/i.test(inner)
+      ? ' ' + inner.replace(/[,;]/g, ' ') + ' '
+      : ' '
   );
   s = s.replace(/\s+/g, ' ').trim();
 
   const out = extractOutcome(s);
-  const rest = protectLists(out.rest, ctx);
+  const rest = protectLists(out.rest, ctx)
+    .replace(
+      /,\s*(?:and\s+)?\b(both ends(?:\s+of\s+the\s+window)?\s+(?:included|inclusive)|(?:also\s+)?counting\s+(?:this|the\s+current)\s+(?:event|one)|(?:not|never|without)\s+(?:counting|including)\s+(?:this|the\s+current)\s+(?:event|one)|(?:the\s+)?(?:current|this)\s+(?:event|one)\s+(?:also\s+counts(?:\s+if\s+it\s+qualifies)?|does\s+not\s+count|doesn't\s+count))\b\s*,?/gi,
+      ' $1 '
+    )
+    .replace(
+      /(\bof an empty list of conditions(?:\s+(?:are|is)\s+met)?)(?:,\s*|\s+)which is (?:always|never) true\b/gi,
+      '$1'
+    );
   const parts = rest
     .split(/(?<=[.!?])\s+/)
     .map(cleanCond)

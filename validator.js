@@ -76,7 +76,10 @@ function validateEvent(ev, session) {
   if (!isNonEmptyStr(ev.session_id) || !isPosInt(ev.seq) || !isValidTs(ev.ts) || !isValidTs(ev.received_at)) {
     return err(400, 'INVALID_FIELD');
   }
-  if (typeof ev.type !== 'string' || !EVENT_TYPES.has(ev.type)) {
+  if (typeof ev.type !== 'string') {
+    return err(400, 'INVALID_FIELD');
+  }
+  if (!EVENT_TYPES.has(ev.type)) {
     return err(400, 'UNKNOWN_TYPE');
   }
 
